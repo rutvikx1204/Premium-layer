@@ -1,0 +1,450 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Create Android project files
+        run: |
+          mkdir -p .
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "SpaceLauncher"
+          include ':app'
+          EOF
+          mkdir -p .
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+          mkdir -p app
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.rutvik.spacelauncher'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.rutvik.spacelauncher"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
+              <application android:label="Space Launcher" android:icon="@android:drawable/sym_def_app_icon" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:stateNotNeeded="true" android:screenOrientation="portrait" android:configChanges="orientation|keyboardHidden|screenSize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.HOME"/>
+                          <category android:name="android.intent.category.DEFAULT"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          mkdir -p app/src/main/java/com/rutvik/spacelauncher
+          cat > app/src/main/java/com/rutvik/spacelauncher/MainActivity.java <<'EOF'
+          package com.rutvik.spacelauncher;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.graphics.Bitmap;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.drawable.Drawable;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.Window;
+          import android.view.WindowManager;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebResourceResponse;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import org.json.JSONArray;
+          import java.io.ByteArrayInputStream;
+          import java.io.ByteArrayOutputStream;
+          import java.util.Collections;
+          import java.util.List;
+
+          public class MainActivity extends Activity {
+              WebView w;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  Window win = getWindow();
+                  win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+                  win.setStatusBarColor(Color.TRANSPARENT);
+                  win.setNavigationBarColor(Color.TRANSPARENT);
+                  win.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+                  w = new WebView(this);
+                  w.setBackgroundColor(Color.BLACK);
+                  WebSettings s = w.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  w.addJavascriptInterface(new Bridge(), "Android");
+                  w.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                          String u = r.getUrl().toString();
+                          if (u.startsWith("https://appicon.local/")) {
+                              try {
+                                  String p = u.substring(22);
+                                  Drawable d = getPackageManager().getApplicationIcon(p);
+                                  Bitmap bm = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888);
+                                  Canvas c = new Canvas(bm);
+                                  d.setBounds(0, 0, 120, 120);
+                                  d.draw(c);
+                                  ByteArrayOutputStream o = new ByteArrayOutputStream();
+                                  bm.compress(Bitmap.CompressFormat.PNG, 100, o);
+                                  return new WebResourceResponse("image/png", null, new ByteArrayInputStream(o.toByteArray()));
+                              } catch (Exception e) {
+                              }
+                          }
+                          return super.shouldInterceptRequest(v, r);
+                      }
+                  });
+                  w.loadUrl("file:///android_asset/index.html");
+                  setContentView(w);
+              }
+
+              class Bridge {
+                  @JavascriptInterface
+                  public String apps() {
+                      try {
+                          PackageManager pm = getPackageManager();
+                          Intent i = new Intent(Intent.ACTION_MAIN);
+                          i.addCategory(Intent.CATEGORY_LAUNCHER);
+                          List<ResolveInfo> l = pm.queryIntentActivities(i, 0);
+                          Collections.sort(l, new ResolveInfo.DisplayNameComparator(pm));
+                          JSONArray a = new JSONArray();
+                          for (ResolveInfo r : l) {
+                              if (r.activityInfo.packageName.equals(getPackageName())) continue;
+                              String n = r.loadLabel(pm).toString();
+                              JSONArray o = new JSONArray();
+                              o.put(n);
+                              o.put(n.isEmpty() ? "*" : n.substring(0, 1).toUpperCase());
+                              o.put(r.activityInfo.packageName);
+                              a.put(o);
+                          }
+                          return a.toString();
+                      } catch (Exception e) {
+                          return "[]";
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public void launch(String p) {
+                      Intent i = getPackageManager().getLaunchIntentForPackage(p);
+                      if (i != null) startActivity(i);
+                  }
+              }
+
+              @Override
+              public void onBackPressed() {
+                  w.evaluateJavascript("dr.classList.remove('open')", null);
+              }
+
+              @Override
+              protected void onNewIntent(Intent i) {
+                  super.onNewIntent(i);
+                  w.evaluateJavascript("go(0)", null);
+              }
+          }
+          EOF
+          mkdir -p app/src/main/assets
+          cat > app/src/main/assets/index.html <<'HTMLEOF'
+          <!DOCTYPE html>
+          <html lang="hi"><head><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+          <title>Layer Launcher</title>
+          <style>
+          :root{box-sizing:border-box;color-scheme:light;--t:calc(env(safe-area-inset-top,0px) + 46px)}
+          *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
+          html,body{height:100%;margin:0;background:#0b0b0e;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+          #app{position:fixed;inset:0;max-width:480px;margin:0 auto;overflow:hidden;touch-action:none}
+          .layer{position:absolute;inset:0;padding:var(--t) 22px calc(env(safe-area-inset-bottom,0px) + 26px);overflow:hidden;transition:transform .7s cubic-bezier(.2,.8,.2,1),opacity .7s,filter .7s}
+          .layer.next{transform:translateY(100%)}.layer.cur{transform:none}
+          .layer.past{transform:translateY(-14%) scale(.9);opacity:0;filter:blur(6px)}
+          .layer.cur>*{animation:up .8s both}.layer.cur>*:nth-child(2){animation-delay:.1s}.layer.cur>*:nth-child(3){animation-delay:.2s}.layer.cur>*:nth-child(4){animation-delay:.3s}.layer.cur>*:nth-child(5){animation-delay:.4s}
+          @keyframes up{from{opacity:0;translate:0 40px}to{opacity:1;translate:0 0}}
+          [data-t]{display:inline}
+          .ic{cursor:pointer;display:flex;align-items:center;justify-content:center;transition:transform .2s}.ic:active{transform:scale(.9)}
+          .ic em{display:none;font-style:normal}.g{display:grid;place-items:center;flex:none;position:relative;overflow:hidden}.g img,.g2 img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit}.g.ri,.g2.ri{background:none!important;box-shadow:none!important;color:transparent!important}
+          small{font-size:11px}h1,h2,h3,p{margin:0}
+          /* 1 snow */
+          .k0{background:#fff;color:#111}
+          .k0 .who{position:absolute;left:22px;top:150px}.k0 .who small{color:#1f8fe0;font-size:12px}.k0 h2{font-size:32px;margin:2px 0 8px}
+          .pl{font-style:normal;font-size:11px;border-radius:14px;padding:5px 10px;box-shadow:0 3px 10px #0002;display:inline-block}
+          .k0 .ring{position:absolute;left:14px;top:345px;width:150px;height:150px;border-radius:50%;box-shadow:0 8px 24px #0001,inset 0 0 0 6px #fff;border:2px solid #1f8fe0;border-right-color:transparent;display:flex;flex-direction:column;align-items:center;justify-content:center}
+          .k0 .ring small{color:#1f8fe0}.k0 .ring h1{font-size:30px;font-weight:700}
+          .k0 .stag{position:absolute;right:12px;top:var(--t);display:flex;flex-direction:column;gap:8px;align-items:flex-end}
+          .k0 .st{background:#fff;border-radius:16px;box-shadow:0 5px 14px #1a3a6a24;padding:5px 12px 5px 5px;width:150px}
+          .k0 .ic{justify-content:flex-start;gap:10px;font-size:12px}.k0 .ic em{display:block}.k0 .g{width:34px;height:34px;border-radius:50%;box-shadow:0 0 0 1px #0002;font-size:18px}
+          .k0 .globe{position:absolute;left:38px;bottom:50px;width:100px;height:100px;border-radius:50%;background:repeating-linear-gradient(115deg,#35c3e8 0 8px,#fff 8px 11px,#3b6fd8 11px 20px,#fff 20px 23px)}
+          /* 2 sky */
+          .k1{background:linear-gradient(#a8d5ee 0,#8dc2e3 50%,#f1efe6 52%,#e3e8ea 68%,#2f5f8c 100%);color:#0e2233;display:flex;flex-direction:column;gap:10px}
+          .gl{background:#ffffff59;border:1px solid #fff9;border-radius:18px;padding:10px;font-size:11px;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+          .k1 .top{display:flex;gap:10px}.k1 .top>div{flex:1;display:flex;flex-direction:column;gap:8px}
+          .sig{font:italic 46px/1 "Brush Script MT","Segoe Script",cursive}.k1 .gm{font-size:11px;border-bottom:2px solid #e8453c;display:inline-block}
+          .k1 .gl p{padding:3px 0;border-bottom:1px solid #0001}.k1 .big{font-size:30px;font-weight:300}
+          .k1 .mid{flex:1;display:flex;position:relative}
+          .k1 .lst{display:flex;flex-direction:column;gap:4px}.k1 .ic{justify-content:flex-start;gap:8px;font-size:12px}.k1 .ic em{display:block}
+          .k1 .lst .g{width:26px;height:26px;border-radius:50%;background:#000;color:#fff;font-size:13px}
+          .tree{position:absolute;right:22px;top:20px;width:110px;height:130px}.tree i{position:absolute;border-radius:50%;background:radial-gradient(#e8362e,#b8221c)}
+          .tree i:nth-child(1){width:60px;height:46px;left:20px;top:0}.tree i:nth-child(2){width:46px;height:40px;left:0;top:26px}.tree i:nth-child(3){width:50px;height:40px;left:50px;top:24px}.tree b{position:absolute;left:52px;top:60px;width:5px;height:70px;background:#222;transform:rotate(8deg)}
+          .az{position:absolute;right:-12px;top:0;writing-mode:vertical-rl;font-size:7px;letter-spacing:3px;opacity:.7}
+          .k1 .dock{display:flex;justify-content:space-around;flex-wrap:wrap;padding:10px 6px 4px;border-radius:24px}.k1 .dock .g{width:42px;height:42px;border-radius:50%;background:#000;color:#fff;font-size:19px}.k1 .dock small{width:100%;text-align:center;letter-spacing:.3em;opacity:.6;margin-top:6px;font-size:8px}
+          /* 3 circuit */
+          .k2{background:#e5e5e7;color:#1a1a1a;display:flex;flex-direction:column;justify-content:space-between}
+          .k2 svg{position:absolute;inset:0;width:100%;height:100%;opacity:.5;stroke:#999;fill:none}
+          .k2>*:not(svg){position:relative}
+          .k2 .r1,.k2 .r3{display:flex;justify-content:space-between;align-items:center;gap:10px}
+          .bat{width:58px;height:58px;border:3px solid #111;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:13px;background:#eee}
+          .k2 .col{display:flex;flex-direction:column;gap:12px}.k2 .col .g{width:36px;height:36px;border-radius:12px;background:#fff;box-shadow:0 3px 8px #0002;font-size:17px}
+          .k2 .big{align-self:center;width:230px;height:230px;border-radius:50%;border:10px double #bbb;display:grid;place-items:center;box-shadow:inset 0 0 40px #0001,0 0 0 8px #e5e5e7,0 0 0 9px #aaa}
+          .k2 .big h1{font-size:42px;font-weight:200}.k2 .big small{display:block;text-align:center;opacity:.6}
+          .k2 .r3 h1{font-size:56px;font-weight:900;line-height:.9}.k2 .r3 p{font-size:11px;max-width:170px;border-bottom:2px solid #111;padding-bottom:4px}
+          /* 4 leaf */
+          .k3{background:radial-gradient(ellipse 60% 25% at 15% 40%,#6fb85a 0,transparent 70%),radial-gradient(ellipse 40% 15% at 30% 52%,#2f8a6a 0,transparent 70%),radial-gradient(ellipse 30% 12% at 10% 30%,#b6dd6a 0,transparent 70%),#f6fbf4;color:#111}
+          .gp{position:absolute;left:22px;top:var(--t);padding:6px 20px;border:2px solid #111;border-radius:30px;font:700 20px Arial;background:#fff;color:#4285f4}
+          .k3 .hd{position:absolute;right:22px;top:var(--t);display:flex;gap:12px;writing-mode:vertical-rl;align-items:center}
+          .k3 .hd b{font-size:34px;font-weight:900;letter-spacing:1px}.k3 .hd h1{font-size:64px;font-weight:900;color:#111}.k3 .hd small{font-weight:700;letter-spacing:.1em}
+          .k3 .fr{position:absolute;right:100px;top:230px;border:2px solid #111;padding:8px;display:flex;flex-direction:column;gap:12px;background:#fff9}
+          .k3 .g{width:38px;height:38px;border-radius:8px;background:#111;color:#9be37a;font-size:18px}
+          /* 5 blob */
+          .k4{background:#dac6b6;color:#2a2220}
+          .k4 i.b{position:absolute;border-radius:50%}
+          .k4 .in{position:absolute;left:22px;right:80px;top:30%;display:flex;flex-direction:column;gap:12px;z-index:2}
+          .pill{border-radius:20px;padding:8px 14px;font-size:12px;display:inline-flex;gap:8px;align-self:flex-start}
+          .k4 h2{font-size:22px;font-weight:400}.k4 .st{display:flex;gap:14px;font-size:11px}.k4 p{font-size:9px;line-height:1.4}
+          .k4 .rc{position:absolute;right:16px;top:32%;display:flex;flex-direction:column;gap:20px;z-index:2}.k4 .g{width:36px;height:36px;border-radius:50%;font-size:17px}
+          .k4 .rc .ic:nth-child(1) .g{background:#8ec9f2}.k4 .rc .ic:nth-child(2) .g{background:#b9a0f0}.k4 .rc .ic:nth-child(3) .g{background:#aef0e0}.k4 .rc .ic:nth-child(4) .g{background:#f0788d}.k4 .rc .ic:nth-child(5) .g{background:#8d9ff0}.k4 .rc .ic:nth-child(6) .g{background:#a6f0b8}
+          /* 6 widgets */
+          .k5{background:#e4e4e4;color:#222;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:auto auto auto auto auto auto 1fr;gap:12px;grid-template-areas:"tm tm" "go cm" "pr pr" "mu wx" "mu sl" "tg sl" "bt bt"}
+          .nm{background:#e4e4e4;border-radius:20px;box-shadow:6px 6px 14px #c3c3c3,-6px -6px 14px #fff;padding:12px;font-size:12px}
+          .k5 .tm{grid-area:tm;display:flex;align-items:center;gap:14px}.k5 .tm h1{font-size:30px;background:#ccc;border-radius:20px;padding:4px 16px}
+          .k5 .go{grid-area:go;font:700 20px Arial;color:#4285f4;text-align:center}.k5 .cm{grid-area:cm;display:flex;justify-content:space-around}.k5 .cm .g{width:44px;height:44px;border-radius:50%;color:#fff;font-size:20px}
+          .k5 .cm .ic:nth-child(1) .g{background:#34d13a}.k5 .cm .ic:nth-child(2) .g{background:#e5232d}
+          .k5 .pr{grid-area:pr;display:flex;align-items:center;gap:14px}.av{width:48px;height:48px;border-radius:50%;background:#7a8fb5;color:#fff;display:grid;place-items:center;font-size:20px;box-shadow:0 0 0 4px #ddd}.k5 .pr h3{color:#4d6b9c}
+          .k5 .mu{grid-area:mu;text-align:center;display:flex;flex-direction:column;justify-content:space-between}.pb{height:8px;border-radius:4px;background:#fff;overflow:hidden}.pb i{display:block;width:45%;height:100%;background:#4d6b9c}
+          .k5 .wx{grid-area:wx}.k5 .tg{grid-area:tg;display:grid;grid-template-columns:1fr 1fr;place-items:center;font-size:24px;color:#777}
+          .k5 .sl{grid-area:sl;display:flex;gap:10px;padding:0;background:none;box-shadow:none}.k5 .sl div{flex:1;border-radius:24px;box-shadow:inset 3px 3px 8px #c3c3c3,inset -3px -3px 8px #fff;display:flex;align-items:flex-end;overflow:hidden}.k5 .sl i{display:grid;place-items:center;width:100%;background:#4d6b9c;border-radius:24px;color:#fff;font-size:11px;font-style:normal}
+          .k5 .bt{grid-area:bt;display:flex;justify-content:space-between;align-items:flex-end}.k5 .bt b{width:52px;height:52px;border-radius:14px;display:grid;place-items:center;color:#777;box-shadow:5px 5px 10px #c3c3c3,-5px -5px 10px #fff}
+          /* 7 coffee */
+          .k6{background:#ececeb;color:#b02e22;display:flex;flex-direction:column;gap:22px}
+          .k6 .row{display:flex;gap:16px}.k6 .rp{flex:1;height:290px;background:#a82c20;border-radius:18px;box-shadow:0 0 0 6px #f4f4f3,0 8px 20px #0002;display:grid;place-items:center}
+          .cup{width:80px;height:80px;border-radius:50%;background:radial-gradient(#111 55%,#fff 57%);box-shadow:20px 14px 0 -6px #5e1510}
+          .k6 .sd{display:flex;flex-direction:column;gap:14px;justify-content:flex-start}.nb{width:46px;height:46px;border-radius:50%;background:#f1f1f0;box-shadow:4px 4px 9px #c9c9c8,-4px -4px 9px #fff;display:grid;place-items:center;font-size:9px;font-weight:700;color:#333}
+          .k6 .tl{font-size:11px;letter-spacing:.3em;color:#333;border-bottom:2px solid #ddd;padding-bottom:10px;position:relative}.k6 .tl::after{content:"";position:absolute;left:30%;bottom:-2px;width:14%;height:2px;background:#b02e22}
+          .k6 .gr5{display:grid;grid-template-columns:repeat(5,1fr);gap:16px 10px;justify-items:center}.k6 .g{width:40px;height:40px;border-radius:50%;background:#f1f1f0;box-shadow:4px 4px 9px #c9c9c8,-4px -4px 9px #fff;font-size:17px}
+          /* 8 rose */
+          .k7{background:#e6e3e3;color:#3a2c2c;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:150px 150px 130px 1fr;gap:12px;padding-top:calc(var(--t) - 10px)}
+          .rt{background:#e6e3e3;border-radius:22px;box-shadow:6px 6px 14px #c9c4c4,-6px -6px 14px #fff;display:grid;place-items:center;text-align:center}
+          .oc{display:flex;flex-direction:column;font-size:54px;font-weight:200;line-height:.9;color:transparent;-webkit-text-stroke:1.2px #b0817c}
+          .k7 .wr{grid-column:1/3;display:flex;gap:12px}.k7 .wr div{flex:1;border-radius:60px;box-shadow:inset 4px 4px 10px #c9c4c4,inset -4px -4px 10px #fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;font-size:12px}
+          .vin{width:110px;height:110px;border-radius:50%;background:radial-gradient(#e6e3e3 12%,#222 14%,#a9777a 15%,#c28f8f 100%)}
+          .bt8{width:34px;height:66px;border:3px solid #444;border-radius:4px;position:relative;overflow:hidden}.bt8 i{position:absolute;left:0;right:0;bottom:0;height:60%;background:#c4a8a8}
+          .k7 .dk{grid-column:1/3;display:flex;gap:10px;align-items:center;background:#e6e3e3;border-radius:22px;box-shadow:6px 6px 14px #c9c4c4,-6px -6px 14px #fff;padding:10px}
+          .sp{writing-mode:vertical-rl;letter-spacing:.3em;font-size:10px;color:#b0817c;border-radius:20px;box-shadow:inset 3px 3px 7px #c9c4c4,inset -3px -3px 7px #fff;padding:20px 6px;align-self:center}
+          .k7 .g4{flex:1;display:grid;grid-template-columns:repeat(4,1fr);gap:10px;justify-items:center}.k7 .g{width:36px;height:36px;border-radius:50%;box-shadow:3px 3px 6px #c9c4c4,-3px -3px 6px #fff;font-size:16px}
+          /* 9 cat */
+          .k8{background:#b8cf9b;color:#111;display:flex;flex-direction:column;gap:14px}
+          .k8 .hh{display:flex;justify-content:space-between;align-items:center;font-size:11px;letter-spacing:.15em}.k8 .sr{width:80px;height:26px;border:1.5px solid #111;border-radius:14px}
+          .k8 .w{display:flex;gap:14px;align-items:center}.k8 .w b{flex:1;font-size:56px;font-weight:800;border:1px solid #111;border-radius:16px;padding:6px 16px}.k8 .w span{font-size:42px}
+          .k8 .hg{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:12px}.k8 .tp{background:#111;color:#b8cf9b;padding:6px 14px;border-radius:16px;font-family:monospace;font-size:16px}
+          .cat{position:relative;height:130px;margin-top:auto}.cat .hd{position:absolute;left:30px;bottom:-20px;width:150px;height:100px;border-radius:50%;background:#111}
+          .cat .hd::before,.cat .hd::after{content:"";position:absolute;top:-24px;border:20px solid transparent;border-bottom:34px solid #111}.cat .hd::before{left:6px;transform:rotate(-12deg)}.cat .hd::after{right:6px;transform:rotate(12deg)}
+          .cat .e{position:absolute;top:28px;width:34px;height:34px;border-radius:50%;background:radial-gradient(#111 30%,#a8672a 32%);box-shadow:inset -4px -4px 0 #fff3}.cat .e:nth-child(1){left:30px}.cat .e:nth-child(2){right:30px}
+          .k8 .pn{background:#f6f1d0;margin:0 -22px -26px;padding:18px 22px calc(env(safe-area-inset-bottom,0px) + 26px);display:flex;flex-direction:column;gap:16px}
+          .k8 .pc{font-size:16px;display:flex;justify-content:center;gap:26px;align-items:center}.k8 .pc i{font-style:normal;width:34px;height:34px;border:2px solid #111;border-radius:50%;display:grid;place-items:center}
+          .k8 .dk{display:flex;justify-content:space-between}.k8 .g{width:48px;height:48px;border-radius:16px;background:#f2ecc4;box-shadow:0 3px 0 #0003,inset 0 0 0 1px #0002;font-size:21px}
+          /* 10 sunrise */
+          .k9{background:#e2ddd5;color:#111}
+          .k9 .gm{position:absolute;left:22px;top:var(--t);writing-mode:vertical-rl;transform:rotate(180deg);font-size:44px;font-weight:800;color:transparent;-webkit-text-stroke:1.5px #111;letter-spacing:2px}
+          .k9 .nn{position:absolute;left:80px;top:var(--t)}.k9 .nn h1{font-size:44px;font-weight:800}.k9 .nn small{color:#ef4a1d;font:italic 16px cursive}.k9 .nn p{font-size:9px;max-width:200px;margin-top:6px}
+          .k9 .sc{position:absolute;left:0;right:0;top:46%;height:150px}
+          .sun{position:absolute;left:62%;top:0;width:78px;height:78px;border-radius:50%;background:radial-gradient(#ff6a2a,#e8321a);box-shadow:0 0 40px #ff6a2a77}.hz{position:absolute;left:12%;right:12%;top:78px;height:2px;background:#111}
+          .rf{position:absolute;left:62%;top:82px;width:78px;height:50px;background:repeating-linear-gradient(#ff7a2a 0 3px,transparent 3px 8px);opacity:.7}
+          .rd{position:absolute;left:30px;top:-40px;width:7px;height:120px;background:#111;border-radius:50%;transform:rotate(8deg)}.rd:nth-of-type(2){left:46px;height:90px;transform:rotate(-10deg)}
+          .boat{position:absolute;left:36%;top:96px;width:70px;height:20px;background:#111;border-radius:0 0 40px 40px}.boat::before{content:"";position:absolute;left:28px;top:-22px;width:14px;height:24px;background:#111;border-radius:7px}
+          .k9 .ap{position:absolute;left:22px;right:22px;bottom:calc(env(safe-area-inset-bottom,0px) + 26px);display:grid;grid-template-columns:repeat(4,1fr);gap:14px;justify-items:center}.k9 .g{width:44px;height:44px;border-radius:12px;background:#111;color:#fff;font-size:20px}
+          .k9 .ic:nth-child(5) .g{background:#e8541e}
+          /* 11 calendar */
+          .k10{background:linear-gradient(160deg,#f0f4f0,#dbe6dc);color:#222;display:flex;flex-direction:column}
+          .k10 .hh{display:flex;gap:12px;align-items:center;font-size:12px}.k10 .hh b{font-size:24px;font-weight:900}
+          .cal{display:grid;grid-template-columns:repeat(7,1fr);text-align:center;font-size:12px;gap:8px 0;margin-top:14px}.cal b{font-size:9px;opacity:.6}.cal i{font-style:normal;padding:4px 0}.cal .td{background:#e53935;color:#fff;border-radius:50%;width:26px;justify-self:center}
+          .k10 .yr{font-size:88px;font-weight:900;color:#8a8a8a;text-align:right;line-height:.9;margin-top:auto}
+          .k10 .bn{background:linear-gradient(#e4ea3a,#8fb21b);outline:2px solid #cbd23a;outline-offset:2px;color:#c01;letter-spacing:.3em;text-align:center;padding:9px;font-size:11px;margin:8px 0 14px 90px}
+          .k10 .rw{display:flex;gap:10px;align-items:flex-end}.pen{position:relative;width:100px;height:130px;flex:none}.pen i{position:absolute;bottom:34px;width:8px;height:90px;border-radius:2px 2px 0 0}.pen .dg{position:absolute;bottom:-6px;left:0;font-size:64px}
+          .k10 .g12{flex:1;display:grid;grid-template-columns:repeat(4,1fr);gap:10px;justify-items:center}.k10 .g{width:40px;height:40px;border-radius:50%;background:#000;color:#fff;font-size:18px}
+          /* motion */
+          @keyframes spin{to{rotate:360deg}}@keyframes sway{from{rotate:-4deg}to{rotate:4deg}}@keyframes dash{to{stroke-dashoffset:-100}}
+          @keyframes pulse{50%{scale:1.12}}@keyframes pop{from{opacity:0;scale:.3}to{opacity:1;scale:1}}
+          @keyframes breathe{to{scale:1.1;rotate:8deg}}@keyframes steam{0%{translate:0 10px;opacity:0}40%{opacity:.8}100%{translate:8px -46px;opacity:0}}
+          @keyframes bobu{50%{translate:0 -5px}}@keyframes grow{from{scale:1 0}}@keyframes prog{from{width:15%}to{width:92%}}
+          @keyframes blink{0%,92%,100%{scale:1}96%{scale:1 .1}}@keyframes peek{50%{translate:0 -8px;rotate:2deg}}
+          @keyframes fall{0%{translate:0 0;opacity:0;rotate:0deg}10%{opacity:1}100%{translate:-30px 240px;opacity:0;rotate:360deg}}
+          @keyframes leaf{0%{translate:0 0;opacity:0}10%{opacity:.9}50%{translate:34px 45vh;rotate:180deg}100%{translate:-20px 95vh;opacity:0;rotate:360deg}}
+          @keyframes fly{to{translate:540px -30px}}@keyframes flap{to{rotate:-22deg}}@keyframes fillb{from{height:0}}@keyframes sheen{to{left:130%}}
+          .fx{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+          .layer.cur .ic{animation:pop .55s cubic-bezier(.3,1.6,.5,1) both;animation-delay:calc(.3s + var(--d,0)*.05s)}
+          #dr.open #g .ic{animation:pop .4s both;animation-delay:calc(min(var(--d,0),24)*.02s + .25s)}
+          .k0 .globe{animation:spin 14s linear infinite}
+          .k0 .ring::before{content:"";position:absolute;inset:-14px;border-radius:50%;border:1.5px dashed #1f8fe0;animation:spin 18s linear infinite}
+          .k1 .tree{transform-origin:55px 130px;animation:sway 4s ease-in-out infinite alternate}
+          .pt{position:absolute;top:46%;width:7px;height:7px;border-radius:50% 0;background:#e8362e;opacity:0;animation:fall 6s linear infinite}
+          .k2 .big::before{content:"";position:absolute;inset:-24px;border-radius:50%;border:2px dashed #999;animation:spin 30s linear infinite}.k2 .big{position:relative}
+          .k2 svg polyline{stroke-dasharray:4 6;animation:dash 5s linear infinite}.k2 .bat{animation:pulse 2.2s ease-in-out infinite}
+          .lf{position:absolute;top:-6%;font-size:18px;opacity:0;animation:leaf 8s linear infinite}
+          .k4 i.b{animation:breathe 6s ease-in-out infinite alternate}.k4 .pill:nth-child(1){animation:sway .6s ease-in-out infinite alternate}
+          .k5.cur .sl i{transform-origin:bottom;animation:grow 1.2s .4s both}.k5 .pb i{animation:prog 9s linear infinite alternate}
+          .cup{position:relative}.cup::before,.cup::after{content:"";position:absolute;left:28px;top:-10px;width:9px;height:24px;border-radius:50%;background:#fffa;filter:blur(5px);animation:steam 2.6s infinite}.cup::after{left:44px;animation-delay:1.2s}
+          .nb{animation:bobu 3s ease-in-out infinite}.nb:nth-child(2){animation-delay:.4s}.nb:nth-child(3){animation-delay:.8s}.nb:nth-child(4){animation-delay:1.2s}.nb:nth-child(5){animation-delay:1.6s}
+          .vin{animation:spin 6s linear infinite}.k7.cur .bt8 i{animation:fillb 2.5s .3s ease-out both}
+          .k7 .tp{font-size:70px;display:inline-block;transform-origin:50% 90%;animation:sway 3s ease-in-out infinite alternate}
+          .cat .e{animation:blink 4s infinite}.cat .hd{animation:peek 5s ease-in-out infinite}.k8 .pc i:nth-child(2){animation:pulse 1.6s infinite}
+          .sun{animation:pulse 3s ease-in-out infinite alternate}.rf{animation:pulse 2s ease-in-out infinite alternate}.boat{transform-origin:50% 0;animation:sway 3.5s ease-in-out infinite alternate}
+          .rd{transform-origin:bottom;animation:sway 3s ease-in-out infinite alternate}.rd:nth-of-type(2){animation-delay:.8s}
+          .bd{position:absolute;left:-5%;width:16px;height:6px;animation:fly 10s linear infinite}
+          .bd::before,.bd::after{content:"";position:absolute;top:0;width:8px;height:6px;border-top:2px solid #111;border-radius:60% 40% 0 0}
+          .bd::before{left:0;transform-origin:right bottom;animation:flap .5s ease-in-out infinite alternate}.bd::after{right:0;transform-origin:left bottom;scale:-1 1;animation:flap .5s ease-in-out infinite alternate}
+          .pen i{transform-origin:bottom;animation:sway 2.8s ease-in-out infinite alternate}.pen i:nth-child(2){animation-delay:.5s}.pen i:nth-child(3){animation-delay:1s}.pen i:nth-child(4){animation-delay:1.5s}
+          .pen .dg{animation:bobu 2.4s ease-in-out infinite}.k10 .bn{position:relative;overflow:hidden}.k10 .bn::after{content:"";position:absolute;top:0;left:-60%;width:40%;height:100%;background:linear-gradient(90deg,transparent,#fffa,transparent);animation:sheen 3s infinite}
+          .cal .td{animation:pulse 2s ease-in-out infinite}
+          /* chrome */
+          #dots{position:absolute;left:8px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:7px;z-index:5}
+          #dots i{width:4px;height:4px;border-radius:2px;background:#888;opacity:.5;transition:.4s}#dots i.on{height:20px;background:#fff;mix-blend-mode:difference;opacity:1}
+          #hint{position:absolute;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 4px);text-align:center;font-size:10px;letter-spacing:.2em;opacity:.5;z-index:5;color:#888;pointer-events:none;animation:bob 1.6s infinite}
+          @keyframes bob{50%{transform:translateY(-5px)}}
+          #opn{position:absolute;right:16px;top:calc(env(safe-area-inset-top,0px) + 10px);width:46px;height:46px;border-radius:15px;border:0;background:#111;color:#fff;font-size:20px;z-index:6;transform:scale(0) rotate(-90deg);transition:.5s cubic-bezier(.3,1.5,.5,1);box-shadow:0 6px 20px #0004}#opn.show{transform:none}
+          #dr{position:absolute;inset:0;z-index:10;background:#06070c;--c1:#6a5cff;--c2:#00d4ff;--c3:#ff4fa0;color:#fff;padding:calc(env(safe-area-inset-top,0px) + 20px) 20px 20px;transform:translateY(100%);transition:transform .6s cubic-bezier(.2,.8,.2,1);display:flex;flex-direction:column}
+          #dr.open{transform:none}
+          #dr[data-w="1"]{--c1:#ff7a1a;--c2:#ff2d6f;--c3:#7a2cff}#dr[data-w="2"]{--c1:#00c98d;--c2:#0a84ff;--c3:#9be37a}#dr[data-w="3"]{--c1:#c9a24a;--c2:#3a2a6a;--c3:#e8d9a8}
+          #dr::before{content:"";position:absolute;inset:-25%;z-index:-1;background:radial-gradient(40% 32% at 20% 18%,var(--c1),transparent 70%),radial-gradient(34% 30% at 85% 32%,var(--c2),transparent 70%),radial-gradient(45% 38% at 55% 92%,var(--c3),transparent 70%);opacity:.55;filter:blur(30px);animation:aur 16s ease-in-out infinite alternate}
+          #dr::after{content:"";position:absolute;inset:0;z-index:-1;background-image:radial-gradient(#fff6 1px,transparent 1.2px);background-size:46px 46px;opacity:.12}
+          @keyframes aur{to{transform:translate(6%,-5%) rotate(14deg) scale(1.15)}}#dr h3{font-weight:300;font-size:20px;display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+          #dr h3 button{background:#222;color:#fff;border:0;border-radius:12px;width:36px;height:36px}
+          #q{width:100%;padding:12px 16px;border-radius:14px;border:1px solid #333;background:#1b1b20;color:#fff;font-size:15px;margin-bottom:14px;user-select:text;outline:0}
+          #g{display:grid;grid-template-columns:repeat(4,1fr);gap:16px 6px;overflow:auto;flex:1;align-content:start;touch-action:pan-y}
+          #g .ic{flex-direction:column;gap:6px;font-size:11px}#g .ic .g2{position:relative;overflow:hidden;width:54px;height:54px;border-radius:16px;background:#fff;color:#111;display:grid;place-items:center;font-size:24px}
+          #t{position:absolute;left:50%;bottom:90px;transform:translate(-50%,20px);background:#111;color:#fff;padding:9px 16px;border-radius:20px;font-size:12px;opacity:0;transition:.3s;z-index:20;white-space:nowrap}#t.s{opacity:1;transform:translate(-50%,0)}
+          </style></head><body>
+          <div id="app"><div id="dots"></div><button id="opn" aria-label="All apps">⣿</button><div id="hint">▲ SWIPE UP</div>
+          <div id="dr"><h3><span id="dt">All Apps</span><button id="cl">✕</button></h3><input id="q" placeholder="Search apps"><div id="g"></div></div><div id="t"></div></div>
+          <script>
+          const A0=[["Phone","✆"],["Chrome","◍"],["YouTube","▶"],["Photos","❖"],["WhatsApp","✦"],["Pinterest","℗"],["Instagram","◫"],["Facebook","ƒ"],["Camera","◉"],["Messages","✉"],["Music","♫"],["Maps","➤"],["Gmail","M"],["Settings","⚙"],["Clock","◷"],["Calendar","▦"],["Notes","✎"],["Files","▤"],["Calculator","±"],["Reddit","☻"],["Telegram","➢"],["Spotify","♪"],["Weather","☀"],["Wallet","▣"],["Store","▷"],["Contacts","☺"],["Drive","△"],["Podcasts","◎"]];
+          let A=A0;try{if(window.Android){const r=JSON.parse(Android.apps());if(r.length)A=r}}catch(e){}
+          const launch=a=>{try{if(window.Android&&A[a]&&A[a][2])Android.launch(A[a][2])}catch(e){}};
+          const N=[10,14,6,7,6,2,10,12,5,8,12],days=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"],MO=["January","February","March","April","May","June","July","August","September","October","November","December"];
+          let S;try{S=JSON.parse(localStorage.getItem("sl3"))}catch(e){}
+          if(!S||S.length!=11)S=N.map((n,l)=>Array.from({length:n},(_,s)=>(s+l*2)%A.length));
+          const ic=(l,s)=>`<div class="ic" data-l="${l}" data-s="${s}"><span class="g"></span><em></em></div>`;
+          const R=(l,a,b)=>{let o="";for(let s=a;s<b;s++)o+=ic(l,s);return o};
+          const T=k=>`<span data-t="${k}"></span>`;
+          const cal=()=>{const n=new Date(),y=n.getFullYear(),m=n.getMonth(),f=(new Date(y,m,1).getDay()+6)%7,dm=new Date(y,m+1,0).getDate();let o=["MON","TUE","WED","THU","FRI","SAT","SUN"].map(d=>`<b>${d}</b>`).join("");for(let i=0;i<f;i++)o+="<i></i>";for(let d=1;d<=dm;d++)o+=`<i class="${d==n.getDate()?"td":""}">${d}</i>`;return o};
+          const H=[
+          l=>`<div class="who"><small>${T("gr")},</small><h2>Rutvik</h2><i class="pl">📍 Vizag</i></div>
+          <div class="ring"><small>${T("dowU")}</small><small>${T("dd")}</small><h1>${T("h12")}</h1><small>${T("ap")}</small></div>
+          <div class="stag">${Array.from({length:10},(_,s)=>`<div class="st" style="margin-right:${(9-s)*8}px">${ic(l,s)}</div>`).join("")}</div><div class="globe"></div>`,
+          l=>`<div class="top"><div><div class="sig">Rutvik</div><span class="gm">${T("gr")}!</span><div class="gl"><p>📅 ${T("dd")}</p><p>🕘 ${T("h12")} ${T("ap")}</p><p>👤 Rutvik</p><p>📍 Vizag</p></div></div>
+          <div><div class="gl"><span class="big">${T("h12")}</span> ${T("ap")}<br><small>${T("dd")} | ${T("dow")}</small><br><span class="big">☀ 28°</span><br><small>Clear Sky</small></div><div class="gl">♫ <b>Breathe</b><br><small>Relax and Unwind</small><br>⏮ ⏸ ⏭</div></div></div>
+          <div class="mid"><div class="lst">${R(l,0,10)}</div><div class="tree"><i></i><i></i><i></i><b></b></div><div class="az">★ A B C D E F G H I J K L M N O P Q R S T U V W X Y Z</div></div>
+          <div class="gl dock">${R(l,10,14)}<small>NIAGARA LAUNCHER</small></div>`,
+          l=>`<svg viewBox="0 0 100 200" preserveAspectRatio="none"><polyline points="5,10 5,40 25,60 25,90 40,100"/><polyline points="20,5 20,30 45,50"/><polyline points="95,110 70,120 70,150 90,170 90,195"/><polyline points="60,140 60,170 80,190"/><polyline points="10,120 30,130 30,160"/></svg>
+          <div class="r1"><div class="bat">55%</div><div><h3>${T("hm")}</h3><small>${T("dd")}</small></div><div class="col">${R(l,0,3)}</div></div>
+          <div class="big"><div><h1>${T("h12")}</h1><small>India · ${T("monU")}</small></div></div>
+          <div class="r3"><div><small>${T("dm")}</small><h1>${T("dow3")}</h1><p>${T("hm")} clear with 32°F<br>55% status is Discharged</p></div><div class="col">${R(l,3,6)}</div></div>`,
+          l=>`<div class="gp">G</div><div class="hd"><b>${T("dowU")} ${T("monU")}</b><h1>${T("day")}</h1><small>ONE ${T("yy")}<br>TWENTY F</small></div>
+          <div class="fr">${R(l,0,7)}</div>`,
+          l=>`<i class="b" style="width:230px;height:200px;background:#2fa8a3;right:-60px;top:-60px"></i><i class="b" style="width:120px;height:110px;background:#1f5f9a;left:90px;top:20px"></i><i class="b" style="width:260px;height:200px;background:#e0583d;left:-70px;bottom:-60px"></i><i class="b" style="width:150px;height:120px;background:#2fa8a3;right:-40px;bottom:-20px"></i>
+          <div class="in"><span class="pill" style="background:#9ccdf2">🔔 ${T("hm")}</span><span class="pill" style="background:#f0788d">Ask me anything!!</span><h2>It's Clear outside.</h2><div class="st"><span>≋ 21kmh</span><span>☂ 0%</span><span>💧 33%</span></div><p>Today's ${T("dow")}, ${T("dd")}. Current temp. is 34°C, feels like Partly Cloudy. You're Location is Vizag, IN. Battery level is 92% now.</p><span class="pill" style="background:#9ef0b4">◍ Search or type url. ›</span></div>
+          <div class="rc">${R(l,0,6)}</div>`,
+          l=>`<div class="nm tm"><h1>${T("hm")}</h1><small>• ${T("ap")}<br>• Current Time</small></div><div class="nm go">Google 🔍</div><div class="nm cm">${R(l,0,2)}</div>
+          <div class="nm pr"><div class="av">R</div><div style="flex:1"><h3>Rutvik</h3><small>Phone Customization</small></div>🔔</div>
+          <div class="nm mu"><b>Love Me Back<br>(Fayahh Beat)</b><small>Trinidad Cardona</small><div class="pb"><i></i></div>⏮ ⏸ ⏭</div><div class="nm wx">⛅ 30°c<br><small>Sebagian Cerah<br>📍 Vizag</small></div>
+          <div class="nm tg"><span style="color:#1e88e5">◉</span><span>✱</span><span style="color:#e00">🔔</span><span>◷</span></div><div class="sl"><div><i style="height:75%">75 %</i></div><div><i style="height:50%">▭</i></div></div>
+          <div class="bt"><b>■</b><b>⌂</b><b>▶</b></div>`,
+          l=>`<div class="row"><div class="rp"><div class="cup"></div></div><div class="sd"><span class="nb">0</span><span class="nb">67°</span><span class="nb">TUE</span><span class="nb">291</span><span class="nb">◢</span></div></div>
+          <div class="tl">${T("h12")} ${T("ap")} ◆ ${T("dow3")} ${T("day")} ${T("monU")}</div><div class="gr5">${R(l,0,10)}</div>`,
+          l=>`<div class="rt"><div class="oc"><span>${T("h")}</span><span>${T("mi")}</span></div><small>${T("dow3")} ${T("day")}</small></div><div class="rt"><span class="tp">🌷</span></div>
+          <div class="wr"><div>FRI<br>⛈<br>75 | 92<br>55%</div><div style="box-shadow:6px 6px 14px #c9c4c4">☀<br>CLEAR<br><b style="color:#b0817c;font-weight:300;font-size:22px">93°</b></div><div>SAT<br>⛈<br>73 | 91<br>70%</div></div>
+          <div class="rt"><div class="vin"></div></div><div class="rt"><div class="bt8"><i></i></div><small>60%</small></div>
+          <div class="dk"><span class="sp">GOOGLE</span><div class="g4">${R(l,0,12)}</div><span class="sp">APPS</span></div>`,
+          l=>`<div class="hh"><span>${T("monU")}/${T("yy")}<br><b>${T("dowU")} ${T("day")}</b></span><i class="sr"></i></div>
+          <div class="w"><span>🌧</span><b>12°</b></div><small style="font-size:9px">WEATHER – light rain Max 15°/Min 9° humidity 98%, Vizag</small>
+          <div class="hg"><span>have a good day ;)</span><span class="tp">${T("hm")}</span></div>
+          <div class="cat"><div class="hd"><i class="e"></i><i class="e"></i></div></div>
+          <div class="pn"><div class="pc"><i>◀</i><i>▶</i><i>▶</i></div><div class="dk">${R(l,0,5)}</div></div>`,
+          l=>`<div class="gm">GOOD MORNING</div><div class="nn"><h1>${T("day")}</h1><small>${T("mon")}</small><p>Today's ${T("dow")} and somewhere in Vizag will be clear sky around 28 degree celsius</p></div>
+          <div class="sc"><div class="sun"></div><div class="hz"></div><div class="rf"></div><i class="rd"></i><i class="rd"></i><div class="boat"></div></div><div class="ap">${R(l,0,8)}</div>`,
+          l=>`<div class="hh"><b>${T("hm")}</b><span>${T("mon")} ${T("yr")} | Vizag India</span></div><div class="cal">${cal()}</div>
+          <div class="yr">${T("yr")}</div><div class="bn">${T("dowU")} ${T("day")}</div>
+          <div class="rw"><div class="pen"><i style="left:6px;background:#c0813a;transform:rotate(-14deg)"></i><i style="left:22px;background:#8a9a3a;transform:rotate(-6deg)"></i><i style="left:38px;background:#e0c040"></i><i style="left:54px;background:#6a8a6a;transform:rotate(8deg)"></i><span class="dg">🐩</span></div><div class="g12">${R(l,0,12)}</div></div>`];
+          const app=document.getElementById("app"),dots=document.getElementById("dots");
+          const L=H.map((f,i)=>{const d=document.createElement("div");d.className="layer next k"+i;d.innerHTML=f(i);app.insertBefore(d,dots);dots.innerHTML+="<i></i>";return d});
+          function setIc(el,a){el.classList.remove("ri");el.textContent=a[1]+"\uFE0E";if(a[2]){el.classList.add("ri");const im=new Image();im.decoding="async";im.onerror=()=>{el.classList.remove("ri");im.remove()};im.src="https://appicon.local/"+a[2];el.appendChild(im)}}
+          function fill(c){const a=A[S[c.dataset.l][c.dataset.s]%A.length];setIc(c.querySelector(".g"),a);c.querySelector("em").textContent=a[0]}
+          document.querySelectorAll(".layer .ic").forEach((c,i)=>{fill(c);c.style.setProperty("--d",i%12)});
+          const fx=(i,s)=>L[i].insertAdjacentHTML("beforeend",`<div class="fx">${s}</div>`),rn=n=>Array.from({length:n},(_,k)=>k);
+          fx(1,rn(6).map(k=>`<i class="pt" style="left:${58+k*6}%;animation-delay:${k*1.1}s"></i>`).join(""));
+          fx(3,rn(7).map(k=>`<i class="lf" style="left:${6+k*13}%;animation-delay:${k*1.3}s;animation-duration:${7+k%3*2}s">🍃</i>`).join(""));
+          fx(9,[16,24,31].map((t,k)=>`<i class="bd" style="top:${t}%;animation-delay:${k*3}s"></i>`).join(""));
+          let idx=0;
+          function go(n){idx=Math.max(0,Math.min(10,n));L.forEach((l,i)=>{l.classList.remove("past","cur","next");l.classList.add(i<idx?"past":i==idx?"cur":"next")});
+          [...dots.children].forEach((d,i)=>d.className=i==idx?"on":"");opn.classList.toggle("show",idx>=2);hint.style.display=idx==10?"none":"block"}
+          function tick(){const n=new Date(),h=n.getHours(),m=n.getMinutes(),p=x=>String(x).padStart(2,"0"),D=days[n.getDay()];
+          const v={gr:h<12?"Good Morning":h<17?"Good Afternoon":"Good Evening",hm:p(h)+":"+p(m),h12:p(h%12||12)+":"+p(m),h:p(h),mi:p(m),ap:h<12?"AM":"PM",dd:p(n.getDate())+"-"+p(n.getMonth()+1)+"-"+n.getFullYear(),dm:p(n.getDate())+"/"+p(n.getMonth()+1),dow:D,dowU:D.toUpperCase(),dow3:D.slice(0,3).toUpperCase(),mon:MO[n.getMonth()],monU:MO[n.getMonth()].toUpperCase(),day:p(n.getDate()),yr:n.getFullYear(),yy:String(n.getFullYear()).slice(2)};
+          for(const k in v)document.querySelectorAll(`[data-t=${k}]`).forEach(e=>e.textContent=v[k])}
+          tick();setInterval(tick,10000);go(0);
+          let y0=null,lock=0,lp;
+          app.addEventListener("pointerdown",e=>{if(dr.contains(e.target))return;y0=e.clientY;const c=e.target.closest(".layer .ic");if(c)lp=setTimeout(()=>{y0=null;open_({l:+c.dataset.l,s:+c.dataset.s})},550)});
+          app.addEventListener("pointermove",e=>{if(y0!==null&&Math.abs(e.clientY-y0)>12)clearTimeout(lp)});
+          app.addEventListener("pointerup",e=>{clearTimeout(lp);if(y0===null)return;const d=e.clientY-y0;y0=null;if(Math.abs(d)>50&&!lock){go(idx+(d<0?1:-1));lock=1;setTimeout(()=>lock=0,600)}});
+          app.addEventListener("wheel",e=>{if(dr.classList.contains("open")||lock)return;go(idx+(e.deltaY>0?1:-1));lock=1;setTimeout(()=>lock=0,700)});
+          addEventListener("keydown",e=>{if(e.key=="ArrowDown"||e.key=="ArrowUp")go(idx+(e.key=="ArrowDown"?1:-1))});
+          app.addEventListener("click",e=>{const c=e.target.closest(".layer .ic");if(c&&!dr.classList.contains("open")){const a=S[c.dataset.l][c.dataset.s]%A.length;toast("Opening "+A[a][0]);launch(a)}});
+          let pick=null;
+          function fl(f=""){g.innerHTML=A.map((a,i)=>[a,i]).filter(x=>x[0][0].toLowerCase().includes(f)).map(x=>`<div class="ic" data-a="${x[1]}"><span class="g2"></span><em style="display:block">${x[0][0]}</em></div>`).join("");[...g.children].forEach((c,i)=>{c.style.setProperty("--d",i);setIc(c.querySelector(".g2"),A[c.dataset.a])})}
+          function open_(p){pick=p;dt.textContent=p?"Choose app for slot "+(p.s+1):"All Apps ◐";q.value="";fl();dr.classList.add("open")}
+          function close_(){dr.classList.remove("open");pick=null}
+          opn.onclick=()=>open_(null);cl.onclick=close_;q.oninput=()=>fl(q.value.toLowerCase());
+          g.onclick=e=>{const c=e.target.closest(".ic");if(!c)return;const a=+c.dataset.a;
+          if(pick){S[pick.l][pick.s]=a;try{localStorage.setItem("sl3",JSON.stringify(S))}catch(e){}fill(L[pick.l].querySelector(`.ic[data-s="${pick.s}"]`));toast("Slot changed → "+A[a][0]);close_()}else{toast("Opening "+A[a][0]);launch(a)}};
+          let wp=0;try{wp=+localStorage.getItem("wp")||0}catch(e){}dr.dataset.w=wp;
+          dt.onclick=()=>{wp=(wp+1)%4;dr.dataset.w=wp;try{localStorage.setItem("wp",wp)}catch(e){}toast("Wallpaper "+(wp+1)+"/4")};
+          function toast(m){t.textContent=m;t.classList.add("s");clearTimeout(t._);t._=setTimeout(()=>t.classList.remove("s"),1400)}
+          </script></body></html>
+
+          HTMLEOF
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpaceLauncher-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
